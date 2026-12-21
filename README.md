@@ -21,6 +21,7 @@ Scriptet bruker bare Python-standardbiblioteket (3.8 eller nyere) og ingen ekstr
 | `examples/cron.d-unifimon` | Cron-oppsett for tre controllere |
 | `examples/nginx-unifi.conf` | nginx-oppsett for samlesiden |
 | `install.sh` | Installerer samlesiden på en ny server (systemd, nginx, sikkerhet) |
+| `unifimon_auth.py` | Innlogging med skjema for samlesiden (brukes av `install.sh`) |
 
 ## Status og varsling
 
@@ -80,7 +81,12 @@ Test på collectoren som `opsview`-brukeren:
 - **Filer:** script og samleside eies av root, så tjenesten kan ikke endre dem.
 - **Passord:** ligger i `/etc/unifimon/controllers/<navn>.pw` (root 600) og gis til tjenesten med systemd `LoadCredential`. Passordet står aldri på en kommandolinje.
 - **Kjøring:** systemd-timer hvert minutt i stedet for cron, med sandkasse: `ProtectSystem=strict`, `NoNewPrivileges`, ingen capabilities og systemkall-filter. `systemd-analyze security` gir 1.4 (OK).
-- **nginx:** eget nettsted på egen port med IP-begrensning, innlogging, sikkerhetsheadere (CSP m.m.), bare GET/HEAD og bare `index.html` og `data/*.json`. TLS kan velges med selvsignert eller eget sertifikat.
+- **nginx:** eget nettsted med IP-begrensning, sikkerhetsheadere (CSP m.m.), bare GET (og POST til innloggingen) og bare `index.html` og `data/*.json`. TLS kan velges med selvsignert eller eget sertifikat. Siden kan dele port 80 eller 443 med andre nettsteder når den har eget vertsnavn.
+- **Innlogging med skjema på siden** (`unifimon_auth.py`, ingen nettleser-popup):
+  - passord lagret som scrypt-hash
+  - signert økt-cookie (HttpOnly, SameSite=Strict, Secure ved HTTPS) som varer 30 dager, så TV-en slipper å logge inn hver dag
+  - sperre etter 5 feilede forsøk per IP på 5 minutter
+  - tjenesten kjører som `DynamicUser` og når bare localhost
 - **Delt server:** andre nettsteder og eksisterende pakker røres ikke, og nginx-oppsettet testes og rulles tilbake ved feil.
 - **Controllere:** innloggingen mot hver controller testes før noe lagres.
 
@@ -95,7 +101,18 @@ sudo ./install.sh update                        # etter git pull
 sudo ./install.sh remove ctrl2 | uninstall [--purge]
 ```
 
-Innloggingspassordet til siden lages automatisk og vises én gang på slutten. Logg: `journalctl -u 'unifimon@*'`.
+Innloggingspassordet til siden lages automatisk og vises én gang på slutten. Logg: `journalctl -u 'unifimon@*'` og `journalctl -u unifimon-auth`.
+
+### Passord
+
+| Hva | Kommando |
+| --- | --- |
+| Nytt passord for en controller (testes før lagring) | `sudo ./install.sh passwd ctrl1` |
+| Nytt passord for innlogging på siden, eller ny bruker | `sudo ./install.sh web-passwd [bruker]` (tomt passord gir et tilfeldig) |
+| Vis eller slett brukere | `sudo ./install.sh web-users` / `sudo ./install.sh web-del bruker` |
+| Logg ut alle (f.eks. ved mistanke om misbruk) | `sudo ./install.sh web-logout-all` |
+
+Når en bruker får nytt passord, logges den brukerens gamle økter ut. Passordene til controllerne ligger i `/etc/unifimon/controllers/<navn>.pw` (root 600). Brukerne for siden ligger som scrypt-hasher i `/etc/unifimon/web-users` (root 600).
 
 ## Bruk med cron og samlesiden (manuelt)
 
