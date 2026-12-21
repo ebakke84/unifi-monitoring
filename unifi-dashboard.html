@@ -72,6 +72,42 @@ details{background:var(--card);border:1px solid var(--line);border-radius:.7rem;
 summary{cursor:pointer;color:var(--mut)}
 .okl{columns:5 15rem;margin:.6rem 0 0;padding:0;list-style:none}.okl li{padding:.12rem 0;font-size:.9rem}
 footer{color:var(--dim);font-size:.8rem;margin-top:1.2rem}
+
+/* layout: hendelseslogg til venstre, sider til høyre */
+.layout{display:grid;grid-template-columns:23rem minmax(0,1fr);gap:1rem;align-items:start}
+.events{background:var(--card);border:1px solid var(--line);border-radius:.7rem;overflow:hidden;position:sticky;top:1rem;max-height:calc(100vh - 15rem)}
+.events h3{margin:0;padding:.7rem .9rem;font-size:.85rem;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--mut);border-bottom:1px solid var(--line);display:flex}
+.events h3 span{margin-left:auto;font-weight:500;letter-spacing:0;text-transform:none}
+.ev{display:grid;grid-template-columns:3.4rem .9rem minmax(0,1fr);gap:.5rem;padding:.5rem .9rem;border-top:1px solid var(--line);align-items:start}
+.ev:first-child{border-top:0}
+.ev .t{color:var(--mut);font-size:.85rem;padding-top:.05rem}
+.ev .m{width:.65rem;height:.65rem;border-radius:50%;margin-top:.35rem}
+.ev.down .m{background:var(--crit)}.ev.up .m{background:var(--ok)}
+.ev .x{min-width:0;font-size:.92rem;line-height:1.3}
+.ev .x b{font-weight:600;overflow-wrap:anywhere}
+.ev .x small{display:block;color:var(--mut);font-size:.78rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev.fresh{background:linear-gradient(90deg,rgba(240,68,56,.14),transparent 70%)}
+.ev.fresh.up{background:linear-gradient(90deg,rgba(47,191,113,.12),transparent 70%)}
+.ev.old{opacity:.55}
+.ev-empty{padding:.9rem;color:var(--mut);font-size:.9rem}
+
+/* kiosk: sidevelger med fremdrift */
+.pages{display:flex;gap:.5rem;align-items:center;margin:0 0 .8rem}
+.pg{background:var(--card);border:1px solid var(--line);color:var(--mut);border-radius:999px;padding:.3rem .9rem;font:inherit;font-size:.85rem;font-weight:600;cursor:pointer;position:relative;overflow:hidden}
+.pg.on{color:var(--fg);border-color:var(--blue)}
+.pg.empty{opacity:.45}
+.pg .bar{position:absolute;left:0;bottom:0;height:2px;background:var(--blue);width:0}
+.pg.on .bar.run{animation:fill linear forwards}
+@keyframes fill{from{width:0}to{width:100%}}
+.pages .hint{margin-left:auto;color:var(--dim);font-size:.8rem}
+.pages button.snd{background:none;border:1px solid var(--line);color:var(--mut);border-radius:999px;padding:.3rem .8rem;font:inherit;font-size:.8rem;cursor:pointer}
+.none{padding:2rem;text-align:center;color:var(--ok);background:var(--card);border:1px solid var(--line);border-radius:.7rem;font-size:1.2rem;font-weight:600}
+.more{padding:.4rem .9rem;color:var(--mut);font-size:.8rem;border-top:1px solid var(--line)}
+
+/* varsel ved ny CRITICAL */
+#flash{position:fixed;inset:0;pointer-events:none;border:.6rem solid var(--crit);opacity:0;z-index:9}
+#flash.on{animation:flash 1s ease-in-out 8}
+@keyframes flash{0%,100%{opacity:0}50%{opacity:1}}
 </style>
 </head>
 <body>
@@ -84,8 +120,15 @@ footer{color:var(--dim);font-size:.8rem;margin-top:1.2rem}
   <div id="stale" class="banner UNKNOWN"></div>
   <div id="banner" class="banner UNKNOWN">Laster …</div>
   <div class="tiles" id="tiles"></div>
-  <div class="sites" id="sites"></div>
-  <div id="oks"></div>
+  <div class="layout">
+    <aside class="events"><h3>Hendelser <span id="evspan">siste 24 t</span></h3><div id="evlist"></div></aside>
+    <section>
+      <div class="pages" id="pages"></div>
+      <div class="sites" id="sites"></div>
+      <div id="oks"></div>
+    </section>
+  </div>
+  <div id="flash"></div>
   <footer>check_unifi_devices.py · oppdateres hvert 30. sekund · <span id="upd"></span></footer>
 </main>
 
@@ -98,6 +141,9 @@ const SOURCES = [
 ];
 const REFRESH_S = 30;   // hvor ofte siden henter data
 const STALE_S   = 180;  // data eldre enn dette = controller UKJENT
+const ROTATE_S  = 15;   // kiosk: sekunder per side (?rotate=N, ?kiosk=0 slår av)
+const HOLD_S    = 60;   // hvor lenge «Nye feil» holdes etter en ny feil eller et klikk
+const EVENT_H   = 24;   // timer med hendelser i loggen
 // ---------------------------------------------------------------------------
 
 const q = new URLSearchParams(location.search);
@@ -107,6 +153,9 @@ if (q.get("src")) {
   sources = q.get("src").split(",").map((u, i) => ({url: u.trim(), name: (names[i] || "").trim() || u.trim()}));
 }
 if (q.get("title")) document.getElementById("title").textContent = q.get("title");
+const KIOSK = q.get("kiosk") !== "0";
+const ROT = Math.max(5, Number(q.get("rotate")) || ROTATE_S);
+const SOUND_WANTED = q.get("sound") === "1";
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -131,9 +180,11 @@ async function load(src) {
   }
 }
 
-function siteCard(s) {
+function siteCard(s, only) {
   const order = {NEW: 0, UNKNOWN: 0, KNOWN: 1, WARN: 2};
-  const devs = [...s.devices].sort((a, b) => order[a.cat] - order[b.cat] || (a.down_min ?? 0) - (b.down_min ?? 0));
+  const all = [...s.devices].sort((a, b) => order[a.cat] - order[b.cat] || (a.down_min ?? 0) - (b.down_min ?? 0));
+  const devs = only ? all.filter(d => only.includes(d.cat)) : all;
+  const hidden = all.length - devs.length;
   const rows = devs.map(d => {
     const tr = d.cat === "WARN" || (d.state && d.state !== "DISCONNECTED" && !d.down);
     const right = d.cat === "UNKNOWN" ? `<span class="d tr">${esc(d.state)}</span>`
@@ -145,7 +196,8 @@ function siteCard(s) {
       <span class="ip num">${esc(d.ip)}</span>${right}</div>`;
   }).join("");
   return `<div class="site ${s.status}"><h2><span class="b ${s.status}">${s.status}</span><span class="nm" title="${esc(s.name)}">${esc(s.name)}</span>
-      <span class="ctl">${esc(s.ctrl)}</span><span class="cnt num">${s.online}/${s.total}</span></h2>${rows}</div>`;
+      <span class="ctl">${esc(s.ctrl)}</span><span class="cnt num">${s.online}/${s.total}</span></h2>${rows}` +
+    (hidden ? `<div class="more">+ ${hidden} andre på siten (se Oversikt)</div>` : "") + `</div>`;
 }
 
 async function refresh() {
@@ -199,11 +251,110 @@ async function refresh() {
   $("tiles").innerHTML = t(tot.online, "Online", "ok") + t(tot.new, "Nye feil", "crit") + t(tot.known, "Kjente feil", "warn")
     + t(tot.transitional, "Overgang", "warn") + t(tot.sites_bad, "Siter med feil", "warn") + t(tot.sites_total, "Siter totalt", "");
 
-  $("sites").innerHTML = probs.map(siteCard).join("");
-  $("oks").innerHTML = oks.length ? `<details><summary>${oks.length} site(r) OK - ${oks.reduce((n, s) => n + s.online, 0)} enheter online</summary>
-    <ul class="okl">${oks.map(s => `<li><span class="b OK">OK</span> ${esc(s.name)} <span style="color:var(--mut)">${s.online}/${s.total}</span></li>`).join("")}</ul></details>` : "";
+  view.probs = probs; view.oks = oks;
+  view.events = res.flatMap(c => (c.data && c.data.events || []).map(e => ({...e, ctrl: c.name})))
+    .filter(e => e.ts >= Date.now() / 1000 - EVENT_H * 3600).sort((a, b) => b.ts - a.ts);
+  checkNew(probs);
+  renderEvents();
+  renderPage();
   $("upd").textContent = "sist hentet " + new Date().toLocaleTimeString("no-NO");
+}
+
+// ---------------- sider (kiosk) ----------------
+const PAGES = [
+  {id: "new",   label: "Nye feil",    only: ["NEW", "UNKNOWN"]},
+  {id: "known", label: "Kjente feil", only: ["KNOWN", "WARN"]},
+  {id: "all",   label: "Oversikt",    only: null},
+];
+const view = {probs: [], oks: [], events: [], page: "all", until: 0, holdUntil: 0, seenNew: null};
+
+function pageSites(p) {
+  if (!p.only) return view.probs;
+  return view.probs.filter(s => s.devices.some(d => p.only.includes(d.cat)));
+}
+
+function renderPage() {
+  const p = PAGES.find(x => x.id === view.page) || PAGES[2];
+  const sites = pageSites(p);
+  $("pages").innerHTML = PAGES.map(x => {
+    const n = pageSites(x).length;
+    return `<button class="pg${x.id === p.id ? " on" : ""}${x.only && !n ? " empty" : ""}" data-p="${x.id}">${x.label}${x.only ? ` (${n})` : ""}<span class="bar"></span></button>`;
+  }).join("") + `<span class="hint">${KIOSK ? `bytter side hvert ${ROT}. sekund` : ""}</span>` +
+    (SOUND_WANTED && !audio ? `<button class="snd" id="snd">Slå på lyd</button>` : "");
+  $("sites").innerHTML = sites.length ? sites.map(s => siteCard(s, p.only)).join("")
+    : `<div class="none">${p.id === "new" ? "Ingen nye feil" : p.id === "known" ? "Ingen kjente feil" : "Ingen siter med feil"}</div>`;
+  $("oks").innerHTML = p.id === "all" && view.oks.length ? `<details><summary>${view.oks.length} site(r) OK - ${view.oks.reduce((n, s) => n + s.online, 0)} enheter online</summary>
+    <ul class="okl">${view.oks.map(s => `<li><span class="b OK">OK</span> ${esc(s.name)} <span style="color:var(--mut)">${s.online}/${s.total}</span></li>`).join("")}</ul></details>` : "";
+  const bar = document.querySelector(".pg.on .bar");
+  if (bar && KIOSK) {
+    const left = Math.max(0, Math.max(view.until, view.holdUntil) - Date.now());
+    const total = view.holdUntil > Date.now() ? HOLD_S * 1000 : ROT * 1000;
+    bar.style.width = (100 * (1 - left / total)) + "%";
+    bar.style.animationDuration = left + "ms";
+    bar.classList.add("run");
+  }
   fit();
+}
+
+function nextPage() {
+  if (!KIOSK || Date.now() < view.holdUntil) return;
+  const order = PAGES.filter(x => !x.only || pageSites(x).length);  // tomme sider hoppes over
+  const i = order.findIndex(x => x.id === view.page);
+  view.page = order[(i + 1) % order.length].id;
+  view.until = Date.now() + ROT * 1000;
+  renderPage();
+}
+
+$("pages").addEventListener("click", e => {
+  if (e.target.id === "snd") { enableSound(); return; }
+  const b = e.target.closest(".pg"); if (!b) return;
+  view.page = b.dataset.p; view.holdUntil = Date.now() + HOLD_S * 1000; renderPage();
+});
+
+// ---------------- hendelseslogg ----------------
+function renderEvents() {
+  const now = Date.now() / 1000;
+  const fmt = ts => {
+    const d = new Date(ts * 1000), today = new Date().toDateString() === d.toDateString();
+    return today ? d.toLocaleTimeString("no-NO", {hour: "2-digit", minute: "2-digit"})
+                 : d.toLocaleDateString("no-NO", {day: "numeric", month: "short"});
+  };
+  const dur = m => m == null ? "" : m < 60 ? `${Math.round(m)} min` : m < 2880 ? `${Math.round(m / 60)} t` : `${Math.round(m / 1440)} d`;
+  $("evspan").textContent = `siste ${EVENT_H} t · ${view.events.length}`;
+  $("evlist").innerHTML = view.events.length ? view.events.slice(0, 60).map(e => {
+    const age = now - e.ts, cls = `${e.type}${age < 600 ? " fresh" : age > 3600 ? " old" : ""}`;
+    const what = e.type === "down" ? "nede" : `oppe igjen${e.down_min != null ? ` etter ${dur(e.down_min)}` : ""}`;
+    return `<div class="ev ${cls}"><span class="t num">${fmt(e.ts)}</span><span class="m"></span>
+      <span class="x"><b>${esc(e.name)}</b> ${what}<small>${esc(e.site)} · ${esc(e.ctrl)}</small></span></div>`;
+  }).join("") : `<div class="ev-empty">Ingen hendelser siste ${EVENT_H} timer.</div>`;
+}
+
+// ---------------- varsel ved ny feil ----------------
+let audio = null;
+function enableSound() {
+  try { audio = new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); beep(); } catch (e) { audio = null; }
+  renderPage();
+}
+function beep() {
+  if (!audio) return;
+  [0, .35, .7].forEach(t => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = 880; o.connect(g); g.connect(audio.destination);
+    g.gain.setValueAtTime(.0001, audio.currentTime + t);
+    g.gain.exponentialRampToValueAtTime(.3, audio.currentTime + t + .02);
+    g.gain.exponentialRampToValueAtTime(.0001, audio.currentTime + t + .25);
+    o.start(audio.currentTime + t); o.stop(audio.currentTime + t + .3);
+  });
+}
+function checkNew(probs) {
+  const keys = new Set();
+  for (const s of probs) for (const d of s.devices) if (d.cat === "NEW") keys.add(`${s.ctrl}|${s.name}|${d.name}`);
+  const fresh = view.seenNew ? [...keys].filter(k => !view.seenNew.has(k)) : [];
+  view.seenNew = keys;
+  if (!fresh.length) return;
+  const f = $("flash"); f.classList.remove("on"); void f.offsetWidth; f.classList.add("on");
+  beep();
+  view.page = "new"; view.holdUntil = Date.now() + HOLD_S * 1000;
 }
 
 // Storskjerm: skaler ned skriften til alt får plass uten scrolling (min 60 %, deretter scroll)
@@ -221,6 +372,8 @@ addEventListener("resize", fit);
 
 tick(); setInterval(tick, 1000);
 refresh(); setInterval(refresh, REFRESH_S * 1000);
+view.until = Date.now() + ROT * 1000;
+setInterval(() => { if (Date.now() >= Math.max(view.until, view.holdUntil)) nextPage(); }, 1000);
 </script>
 </body>
 </html>

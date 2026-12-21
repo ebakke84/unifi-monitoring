@@ -238,7 +238,7 @@ def main():
         print("warning: --password on the command line is visible in the process list; "
               "use --password-file, or Opsview Secure Args", file=sys.stderr)
 
-    def write_html(stats=None, **kw):
+    def write_html(stats=None, events=None, **kw):
         """publish status page (--html) and/or JSON for the combined dashboard (--json)"""
         gen = time.time()
         if a.html:
@@ -249,7 +249,8 @@ def main():
         if a.json:
             doc = {"version": 1, "name": a.html_title, "host": a.host, "generated": int(gen),
                    "fresh_min": a.fresh, "status": kw.get("status"), "headline": kw.get("headline"),
-                   "error": kw.get("error"), "stats": stats or {}, "sites": kw.get("sites") or []}
+                   "error": kw.get("error"), "stats": stats or {}, "sites": kw.get("sites") or [],
+                   "events": list(reversed((events or [])[-100:]))}  # newest first
             try:
                 tmp = f"{a.json}.tmp{os.getpid()}"
                 with open(tmp, "w", encoding="utf-8") as f:
@@ -328,12 +329,22 @@ def main():
     # one file per controller/site/OS user, so a manual CLI run as root never blocks the opsview user
     key = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{a.host}_{a.site}_{a.user}_uid{os.getuid()}")
     state_file = os.path.join(a.state_dir, f"check_unifi_devices_{key}.json")
+    had_state = os.path.exists(state_file)
     try:
         with open(state_file, encoding="utf-8") as f:
-            first_down = {k: float(v) for k, v in json.load(f).items()}
+            prev_down = {k: float(v) for k, v in json.load(f).items()}
     except (OSError, ValueError, AttributeError):
-        first_down = {}
-    first_down = {r[7]: first_down.get(r[7], now) for r in rows if DOWN(r)}  # keep only current
+        prev_down = {}
+    def down_since(r):
+        """when the device went down: last_seen from the controller if it has one, else now"""
+        try:
+            ts = float(r[6])
+            ts = ts / 1000 if ts > 1e12 else ts
+            return ts if 0 < ts <= now else now
+        except (TypeError, ValueError):
+            return now
+    # keep only devices that are down now; new ones start at their last_seen
+    first_down = {r[7]: prev_down.get(r[7], down_since(r)) for r in rows if DOWN(r)}
     try:
         tmp = state_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -358,6 +369,41 @@ def main():
         ages = [x for x in (last_seen_age(r),
                             (now - first_down[r[7]]) / 60 if r[7] in first_down else None) if x is not None]
         return max(ages) if ages else None
+
+    # Event log (down / back up) for the dashboard. Kept next to the state file, 7 days / 300 events.
+    # No "down" events on the very first run, so existing outages do not flood the log.
+    events_file = os.path.join(a.state_dir, f"check_unifi_devices_{key}.events.json")
+    try:
+        with open(events_file, encoding="utf-8") as f:
+            events = json.load(f)
+        if not isinstance(events, list):
+            events = []
+    except (OSError, ValueError):
+        events = []
+    by_mac = {r[7]: r for r in rows}
+
+    def ev(kind, r, ts, **extra):
+        e = {"ts": int(ts), "type": kind, "site": r[0], "name": r[1], "dev": r[2], "model": r[3], "ip": r[4]}
+        e.update(extra)
+        return e
+
+    if had_state:
+        for mac, since in first_down.items():
+            if mac not in prev_down:  # went down since the last run
+                events.append(ev("down", by_mac[mac], since))
+        for mac, since in prev_down.items():
+            r = by_mac.get(mac)
+            if r is not None and not DOWN(r):  # back (online or upgrading/adopting)
+                events.append(ev("up", r, now, down_min=round((now - since) / 60, 1)))
+    cutoff = now - 7 * 86400
+    events = sorted((e for e in events if e.get("ts", 0) >= cutoff), key=lambda e: e["ts"])[-300:]
+    try:
+        tmp = events_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(events, f, ensure_ascii=False)
+        os.replace(tmp, events_file)
+    except OSError:
+        pass
 
     def cls(r):
         if r[5] in OK_STATES:
@@ -531,7 +577,8 @@ def main():
                            ("Siter totalt", len(active))],
                    stats={"online": len(online), "new": len(new), "known": len(old), "transitional": len(warn),
                           "total": len(rows), "sites_bad": sum(1 for st in active.values() if st["new"] or st["old"]),
-                          "sites_total": len(active)})
+                          "sites_total": len(active)},
+                   events=events)
     sys.exit(rc)
 
 
