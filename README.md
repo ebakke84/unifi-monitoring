@@ -20,6 +20,7 @@ Scriptet bruker bare Python-standardbiblioteket (3.8 eller nyere) og ingen ekstr
 | `unifi-dashboard.html` | Samleside for storskjerm. Leser `unifi-ctrl1.json` til `unifi-ctrl3.json` |
 | `examples/cron.d-unifimon` | Cron-oppsett for tre controllere |
 | `examples/nginx-unifi.conf` | nginx-oppsett for samlesiden |
+| `install.sh` | Installerer samlesiden på en ny server (systemd, nginx, sikkerhet) |
 
 ## Status og varsling
 
@@ -71,7 +72,31 @@ Test på collectoren som `opsview`-brukeren:
 ./check_unifi_devices.py <<< $(ov_cmd_split -H <ctrl1>:11443 -u svc-monitoring -p '<passord>' --insecure -s all)
 ```
 
-## Bruk med cron og samlesiden (Linux)
+## Installasjon av samlesiden på en ny server (anbefalt)
+
+`install.sh` setter opp samlesiden uten Opsview på Ubuntu 22.04+ eller Debian 12+, etter prinsippet om minst mulig rettigheter:
+
+- **Bruker:** egen systembruker `unifimon`, uten skall og uten hjemmemappe.
+- **Filer:** script og samleside eies av root, så tjenesten kan ikke endre dem.
+- **Passord:** ligger i `/etc/unifimon/controllers/<navn>.pw` (root 600) og gis til tjenesten med systemd `LoadCredential`. Passordet står aldri på en kommandolinje.
+- **Kjøring:** systemd-timer hvert minutt i stedet for cron, med sandkasse: `ProtectSystem=strict`, `NoNewPrivileges`, ingen capabilities og systemkall-filter. `systemd-analyze security` gir 1.4 (OK).
+- **nginx:** eget nettsted på egen port med IP-begrensning, innlogging, sikkerhetsheadere (CSP m.m.), bare GET/HEAD og bare `index.html` og `data/*.json`. TLS kan velges med selvsignert eller eget sertifikat.
+- **Delt server:** andre nettsteder og eksisterende pakker røres ikke, og nginx-oppsettet testes og rulles tilbake ved feil.
+- **Controllere:** innloggingen mot hver controller testes før noe lagres.
+
+```bash
+git clone https://github.com/ebakke84/unifi-monitoring && cd unifi-monitoring
+sudo ./install.sh --check                       # bare kontroller og plan
+sudo ./install.sh --self-signed --allow 10.20.0.0/16   # installer
+sudo ./install.sh add                           # flere controllere
+sudo ./install.sh list                          # status per controller
+sudo ./install.sh update                        # etter git pull
+sudo ./install.sh remove ctrl2 | uninstall [--purge]
+```
+
+Innloggingspassordet til siden lages automatisk og vises én gang på slutten. Logg: `journalctl -u 'unifimon@*'`.
+
+## Bruk med cron og samlesiden (manuelt)
 
 ```bash
 sudo useradd -r -s /usr/sbin/nologin unifimon
