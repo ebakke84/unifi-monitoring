@@ -99,6 +99,16 @@ footer{color:var(--dim);font-size:.8rem;margin-top:1.2rem}
 .pg .bar{position:absolute;left:0;bottom:0;height:2px;background:var(--blue);width:0}
 .pg.on .bar.run{animation:fill linear forwards}
 @keyframes fill{from{width:0}to{width:100%}}
+.gear{background:none;border:1px solid var(--line);color:var(--mut);border-radius:.6rem;width:2.4rem;height:2.4rem;display:grid;place-items:center;cursor:pointer;flex:none}
+.gear:hover,.gear[aria-expanded=true]{color:var(--fg);border-color:var(--blue)}
+.gear svg{width:1.25rem;height:1.25rem}
+#cfg{position:absolute;right:1.6rem;top:5rem;z-index:8;width:21rem;background:var(--card);border:1px solid var(--line);border-radius:.7rem;padding:1rem 1.1rem;box-shadow:0 1rem 3rem rgba(0,0,0,.6)}
+#cfg[hidden]{display:none}
+#cfg h3{margin:0 0 .6rem;font-size:1rem}
+#cfg label{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.4rem 0;font-size:.95rem}
+#cfg select{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:.5rem;padding:.35rem .5rem;font:inherit;font-size:.9rem}
+#cfg button{width:100%;margin-top:.7rem;padding:.55rem;border:0;border-radius:.5rem;background:var(--blue);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+#cfg p{margin:.7rem 0 0;color:var(--mut);font-size:.8rem}
 .pages .hint{margin-left:auto;color:var(--dim);font-size:.8rem}
 .pages button.snd{background:none;border:1px solid var(--line);color:var(--mut);border-radius:999px;padding:.3rem .8rem;font:inherit;font-size:.8rem;cursor:pointer}
 .none{padding:2rem;text-align:center;color:var(--ok);background:var(--card);border:1px solid var(--line);border-radius:.7rem;font-size:1.2rem;font-weight:600}
@@ -116,6 +126,7 @@ footer{color:var(--dim);font-size:.8rem;margin-top:1.2rem}
     <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M2 9a15 15 0 0 1 20 0"/><path d="M5.5 12.5a10 10 0 0 1 13 0"/><path d="M9 16a5 5 0 0 1 6 0"/><circle cx="12" cy="19.5" r="1.2" fill="#fff" stroke="none"/></svg></div>
     <div><h1 id="title">UniFi enhetsstatus</h1><div class="sub" id="sub">Laster …</div></div>
     <div class="clock"><b class="num" id="clock">--:--</b><span id="date"></span></div>
+    <button class="gear" id="gear" title="Innstillinger" aria-label="Innstillinger" aria-expanded="false" aria-controls="cfg"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
   </div>
   <div id="stale" class="banner UNKNOWN"></div>
   <div id="banner" class="banner UNKNOWN">Laster …</div>
@@ -128,8 +139,16 @@ footer{color:var(--dim);font-size:.8rem;margin-top:1.2rem}
       <div id="oks"></div>
     </section>
   </div>
+  <div id="cfg" hidden>
+    <h3>Innstillinger</h3>
+    <label>Hent data <select id="c-refresh"><option value="10">hvert 10. sekund</option><option value="30">hvert 30. sekund</option><option value="60">hvert minutt</option><option value="120">hvert 2. minutt</option></select></label>
+    <label>Bytt side <select id="c-rotate"><option value="0">av</option><option value="10">hvert 10. sekund</option><option value="15">hvert 15. sekund</option><option value="30">hvert 30. sekund</option><option value="60">hvert minutt</option></select></label>
+    <label>Lyd ved ny feil <select id="c-sound"><option value="0">av</option><option value="1">på</option></select></label>
+    <button id="c-now">Hent nå</button>
+    <p>Lagres i denne nettleseren. Serveren henter fra controllerne etter sin egen timer.</p>
+  </div>
   <div id="flash"></div>
-  <footer>check_unifi_devices.py · oppdateres hvert 30. sekund · <span id="upd"></span></footer>
+  <footer>check_unifi_devices.py · <span id="every"></span> · <span id="upd"></span></footer>
 </main>
 
 <script>
@@ -139,7 +158,7 @@ const SOURCES = [
   {name: "Controller 2", url: "unifi-ctrl2.json"},
   {name: "Controller 3", url: "unifi-ctrl3.json"},
 ];
-const REFRESH_S = 30;   // hvor ofte siden henter data
+const REFRESH_S = 30;   // hvor ofte siden henter data (standard, kan endres på siden)
 const STALE_S   = 180;  // data eldre enn dette = controller UKJENT
 const ROTATE_S  = 15;   // kiosk: sekunder per side (?rotate=N, ?kiosk=0 slår av)
 const HOLD_S    = 60;   // hvor lenge «Nye feil» holdes etter en ny feil eller et klikk
@@ -153,9 +172,18 @@ if (q.get("src")) {
   sources = q.get("src").split(",").map((u, i) => ({url: u.trim(), name: (names[i] || "").trim() || u.trim()}));
 }
 if (q.get("title")) document.getElementById("title").textContent = q.get("title");
-const KIOSK = q.get("kiosk") !== "0";
-const ROT = Math.max(5, Number(q.get("rotate")) || ROTATE_S);
-const SOUND_WANTED = q.get("sound") === "1";
+
+// Innstillinger: URL-valg går foran det som er lagret i nettleseren, deretter standard
+const KEY = "unifimon-settings";
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) {}
+const num = (v, min, def) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v)) ? Math.max(min, Number(v)) : def;
+const cfg = {
+  refresh: num(q.get("refresh"), 10, num(saved.refresh, 10, REFRESH_S)),
+  rotate: q.get("kiosk") === "0" ? 0 : q.get("rotate") ? num(q.get("rotate"), 5, ROTATE_S)
+    : Number(saved.rotate) === 0 && saved.rotate !== undefined ? 0 : num(saved.rotate, 5, ROTATE_S),
+  sound: q.get("sound") !== null ? q.get("sound") === "1" : !!saved.sound,
+};
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -280,16 +308,16 @@ function renderPage() {
   $("pages").innerHTML = PAGES.map(x => {
     const n = pageSites(x).length;
     return `<button class="pg${x.id === p.id ? " on" : ""}${x.only && !n ? " empty" : ""}" data-p="${x.id}">${x.label}${x.only ? ` (${n})` : ""}<span class="bar"></span></button>`;
-  }).join("") + `<span class="hint">${KIOSK ? `bytter side hvert ${ROT}. sekund` : ""}</span>` +
-    (SOUND_WANTED && !audio ? `<button class="snd" id="snd">Slå på lyd</button>` : "");
+  }).join("") + `<span class="hint">${cfg.rotate ? `bytter side hvert ${cfg.rotate}. sekund` : ""}</span>` +
+    (cfg.sound && !audio ? `<button class="snd" id="snd">Slå på lyd</button>` : "");
   $("sites").innerHTML = sites.length ? sites.map(s => siteCard(s, p.only)).join("")
     : `<div class="none">${p.id === "new" ? "Ingen nye feil" : p.id === "known" ? "Ingen kjente feil" : "Ingen siter med feil"}</div>`;
   $("oks").innerHTML = p.id === "all" && view.oks.length ? `<details><summary>${view.oks.length} site(r) OK - ${view.oks.reduce((n, s) => n + s.online, 0)} enheter online</summary>
     <ul class="okl">${view.oks.map(s => `<li><span class="b OK">OK</span> ${esc(s.name)} <span style="color:var(--mut)">${s.online}/${s.total}</span></li>`).join("")}</ul></details>` : "";
   const bar = document.querySelector(".pg.on .bar");
-  if (bar && KIOSK) {
+  if (bar && cfg.rotate) {
     const left = Math.max(0, Math.max(view.until, view.holdUntil) - Date.now());
-    const total = view.holdUntil > Date.now() ? HOLD_S * 1000 : ROT * 1000;
+    const total = view.holdUntil > Date.now() ? HOLD_S * 1000 : cfg.rotate * 1000;
     bar.style.width = (100 * (1 - left / total)) + "%";
     bar.style.animationDuration = left + "ms";
     bar.classList.add("run");
@@ -298,11 +326,11 @@ function renderPage() {
 }
 
 function nextPage() {
-  if (!KIOSK || Date.now() < view.holdUntil) return;
+  if (!cfg.rotate || Date.now() < view.holdUntil) return;
   const order = PAGES.filter(x => !x.only || pageSites(x).length);  // tomme sider hoppes over
   const i = order.findIndex(x => x.id === view.page);
   view.page = order[(i + 1) % order.length].id;
-  view.until = Date.now() + ROT * 1000;
+  view.until = Date.now() + cfg.rotate * 1000;
   renderPage();
 }
 
@@ -337,7 +365,7 @@ function enableSound() {
   renderPage();
 }
 function beep() {
-  if (!audio) return;
+  if (!audio || !cfg.sound) return;
   [0, .35, .7].forEach(t => {
     const o = audio.createOscillator(), g = audio.createGain();
     o.frequency.value = 880; o.connect(g); g.connect(audio.destination);
@@ -361,6 +389,8 @@ function checkNew(probs) {
 // Storskjerm: skaler ned skriften til alt får plass uten scrolling (min 60 %, deretter scroll)
 function fit() {
   const root = document.documentElement;
+  const log = document.querySelector(".events");
+  log.style.maxHeight = "0";   // hendelsesloggen skal ikke være med på å krympe siden
   root.style.fontSize = "";
   const base = parseFloat(getComputedStyle(root).fontSize);
   let f = 1;
@@ -368,12 +398,44 @@ function fit() {
     f -= 0.04;
     root.style.fontSize = (base * f) + "px";
   }
+  // loggen fyller høyden som er igjen; eldre hendelser klippes nederst
+  const foot = document.querySelector("footer").offsetHeight + parseFloat(getComputedStyle(root).fontSize) * 3;
+  log.style.maxHeight = Math.max(200, innerHeight - log.getBoundingClientRect().top - scrollY - foot) + "px";
 }
 addEventListener("resize", fit);
 
 tick(); setInterval(tick, 1000);
-refresh(); setInterval(refresh, REFRESH_S * 1000);
-view.until = Date.now() + ROT * 1000;
+let refreshTimer;
+function schedule() {
+  clearInterval(refreshTimer);
+  refreshTimer = setInterval(refresh, cfg.refresh * 1000);
+  $("every").textContent = `henter data hvert ${cfg.refresh}. sekund`;
+}
+
+// ---------------- innstillingspanel ----------------
+function pick(id, v) {  // egne verdier fra URL-en legges til i listen
+  const el = $(id);
+  if (![...el.options].some(o => o.value === String(v))) el.add(new Option(`hvert ${v}. sekund`, v));
+  el.value = String(v);
+}
+pick("c-refresh", cfg.refresh); pick("c-rotate", cfg.rotate); $("c-sound").value = cfg.sound ? "1" : "0";
+function toggleCfg(open) { $("cfg").hidden = !open; $("gear").setAttribute("aria-expanded", String(open)); }
+$("gear").addEventListener("click", () => toggleCfg($("cfg").hidden));
+document.addEventListener("keydown", e => { if (e.key === "Escape") toggleCfg(false); });
+document.addEventListener("click", e => { if (!e.target.closest("#cfg,#gear")) toggleCfg(false); });
+$("cfg").addEventListener("change", e => {
+  cfg.refresh = Number($("c-refresh").value);
+  cfg.rotate = Number($("c-rotate").value);
+  cfg.sound = $("c-sound").value === "1";
+  try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (err) {}
+  view.until = Date.now() + cfg.rotate * 1000;
+  schedule();
+  if (e.target.id === "c-sound" && cfg.sound && !audio) enableSound(); else renderPage();
+});
+$("c-now").addEventListener("click", refresh);
+
+refresh(); schedule();
+view.until = Date.now() + cfg.rotate * 1000;
 setInterval(() => { if (Date.now() >= Math.max(view.until, view.holdUntil)) nextPage(); }, 1000);
 </script>
 </body>

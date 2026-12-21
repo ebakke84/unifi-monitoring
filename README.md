@@ -142,12 +142,14 @@ Siden viser enhetsnavn og interne IP-er, så hold den bak IP-begrensning eller i
 - **Hendelseslogg (venstre kolonne):** når enheter gikk ned og kom opp igjen, med nedetid, de siste 24 timene og nyeste øverst. Hendelser fra de siste 10 minuttene er uthevet. Scriptet lagrer hendelsene i state-mappen (7 dager eller 300 hendelser per controller). Første kjøring logger ikke feil som finnes fra før.
 - **Kiosk-modus:** siden bytter mellom **Nye feil**, **Kjente feil** og **Oversikt** hvert 15. sekund, og hopper over sider uten innhold. Klikk på en side for å holde den i 60 sekunder.
 - **Ny feil:** skjermen blinker rødt, og siden går til **Nye feil** og blir der i 60 sekunder.
-- **URL-valg:**
+- **Innstillinger:** knappen øverst til høyre styrer hvor ofte siden henter data, sidebytte og lyd. Valgene lagres i nettleseren og gjelder bare den skjermen. Hvor ofte serveren spør controllerne styres av `unifimon@.timer`, ikke av nettsiden.
+- **URL-valg** (går foran lagrede innstillinger når siden lastes):
 
   | Valg | Virkning |
   | --- | --- |
   | `?kiosk=0` | Ingen automatisk sidebytte |
   | `?rotate=20` | Sekunder per side |
+  | `?refresh=60` | Sekunder mellom hver henting av data (minst 10) |
   | `?sound=1` | Viser knappen «Slå på lyd». Den må trykkes én gang fordi nettleseren krever det, og deretter piper siden ved ny feil |
   | `?title=NOC` | Egen tittel |
 
