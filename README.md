@@ -80,7 +80,7 @@ Test på collectoren som `opsview`-brukeren:
 - **Bruker:** egen systembruker `unifimon`, uten skall og uten hjemmemappe.
 - **Filer:** script og samleside eies av root, så tjenesten kan ikke endre dem.
 - **Passord:** ligger i `/etc/unifimon/controllers/<navn>.pw` (root 600) og gis til tjenesten med systemd `LoadCredential`. Passordet står aldri på en kommandolinje.
-- **Kjøring:** systemd-timer hvert minutt i stedet for cron, med sandkasse: `ProtectSystem=strict`, `NoNewPrivileges`, ingen capabilities og systemkall-filter. `systemd-analyze security` gir 1.4 (OK).
+- **Kjøring:** systemd-timer i stedet for cron, standard hvert minutt (`--interval` ved installasjon, `install.sh interval` senere: 1, 2, 3, 5, 10, 15 eller 30 minutter), med sandkasse: `ProtectSystem=strict`, `NoNewPrivileges`, ingen capabilities og systemkall-filter. `systemd-analyze security` gir 1.4 (OK).
 - **nginx:** eget nettsted med IP-begrensning, sikkerhetsheadere (CSP m.m.), bare GET (og POST til innloggingen) og bare `index.html` og `data/*.json`. TLS kan velges med selvsignert eller eget sertifikat. Siden kan dele port 80 eller 443 med andre nettsteder når den har eget vertsnavn.
 - **Innlogging med skjema på siden** (`unifimon_auth.py`, ingen nettleser-popup):
   - passord lagret som scrypt-hash
@@ -97,6 +97,7 @@ sudo ./install.sh --self-signed --allow 10.20.0.0/16   # installer
 sudo ./install.sh --port 80 --server-name unifi.firma.no --allow 10.20.0.0/16   # på port 80 med eget vertsnavn, sammen med andre nettsteder
 sudo ./install.sh add                           # flere controllere
 sudo ./install.sh list                          # status per controller
+sudo ./install.sh interval 5                    # spør controllerne hvert 5. minutt (standard 1)
 sudo ./install.sh update                        # etter git pull
 sudo ./install.sh remove ctrl2 | uninstall [--purge]
 ```
@@ -142,7 +143,7 @@ Siden viser enhetsnavn og interne IP-er, så hold den bak IP-begrensning eller i
 - **Hendelseslogg (venstre kolonne):** når enheter gikk ned og kom opp igjen, med nedetid, de siste 24 timene og nyeste øverst. Hendelser fra de siste 10 minuttene er uthevet. Scriptet lagrer hendelsene i state-mappen (7 dager eller 300 hendelser per controller). Første kjøring logger ikke feil som finnes fra før.
 - **Kiosk-modus:** siden bytter mellom **Nye feil**, **Kjente feil** og **Oversikt** hvert 15. sekund, og hopper over sider uten innhold. Klikk på en side for å holde den i 60 sekunder.
 - **Ny feil:** skjermen blinker rødt, og siden går til **Nye feil** og blir der i 60 sekunder.
-- **Innstillinger:** knappen øverst til høyre styrer hvor ofte siden henter data, sidebytte og lyd. Valgene lagres i nettleseren og gjelder bare den skjermen. Hvor ofte serveren spør controllerne styres av `unifimon@.timer`, ikke av nettsiden.
+- **Innstillinger:** knappen øverst til høyre styrer hvor ofte siden henter data, sidebytte og lyd. Valgene lagres i nettleseren og gjelder bare den skjermen. Hvor ofte serveren spør controllerne styres med `sudo ./install.sh interval`, ikke av nettsiden.
 - **URL-valg** (går foran lagrede innstillinger når siden lastes):
 
   | Valg | Virkning |

@@ -9,7 +9,7 @@
 #   * Passord per controller i /etc/unifimon (root:root 600). De gis til tjenesten
 #     med systemd LoadCredential, så unifimon kan ikke lese passordfilene direkte,
 #     og passordet står aldri på kommandolinjen.
-#   * systemd-timer (hvert minutt) i stedet for cron, med sandkasse:
+#   * systemd-timer (standard hvert minutt, --interval) i stedet for cron, med sandkasse:
 #     ProtectSystem=strict, NoNewPrivileges, ingen capabilities, kun skrivetilgang
 #     til datamappen og state-mappen.
 #   * nginx: eget nettsted, IP-begrensning, innlogging med skjema på siden (unifimon-auth:
@@ -23,6 +23,7 @@
 #    sudo ./install.sh remove NAVN     # fjern en controller
 #    sudo ./install.sh list            # vis controllere og status
 #    sudo ./install.sh update          # rull ut ny versjon av script og samleside
+#    sudo ./install.sh interval [MIN]  # hvor ofte controllerne spørres (uten tall: vis og spør)
 #    sudo ./install.sh passwd NAVN      # nytt passord for en controller (testes før lagring)
 #    sudo ./install.sh web-passwd [BRUKER]  # nytt/ny passord/bruker for innlogging på siden
 #    sudo ./install.sh web-users | web-del BRUKER | web-logout-all
@@ -37,6 +38,7 @@
 #    --tls-cert FIL --tls-key FIL   HTTPS med eget sertifikat
 #    --self-signed       lag et selvsignert sertifikat (HTTPS internt)
 #    --no-auth           ingen innlogging (bare IP-begrensning) - ikke anbefalt
+#    --interval MIN      minutter mellom hver henting: 1 2 3 5 10 15 30 (standard 1)
 #    --check             vis plan og kontroller, endre ingenting
 #    -y                  ikke spør om bekreftelse
 #
@@ -80,6 +82,7 @@ AUTH=yes
 AUTH_USER=noc
 AUTH_LISTEN=127.0.0.1:8099
 SESSION_DAYS=30
+INTERVAL=1         # minutter mellom hver henting fra controllerne
 TLS=none          # none | custom | self-signed
 TLS_CERT=""
 TLS_KEY=""
@@ -116,8 +119,8 @@ save_settings() {
     local tmp; tmp=$(mktemp "$CONF_DIR/.install.XXXXXX")
     {
         echo "# $MARKER - innstillinger for samlesiden"
-        printf 'PORT=%q\nLISTEN=%q\nSERVER_NAME=%q\nAUTH=%q\nAUTH_USER=%q\nAUTH_LISTEN=%q\nSESSION_DAYS=%q\nTLS=%q\nTLS_CERT=%q\nTLS_KEY=%q\n' \
-            "$PORT" "$LISTEN" "$SERVER_NAME" "$AUTH" "$AUTH_USER" "$AUTH_LISTEN" "$SESSION_DAYS" "$TLS" "$TLS_CERT" "$TLS_KEY"
+        printf 'PORT=%q\nLISTEN=%q\nSERVER_NAME=%q\nAUTH=%q\nAUTH_USER=%q\nAUTH_LISTEN=%q\nSESSION_DAYS=%q\nINTERVAL=%q\nTLS=%q\nTLS_CERT=%q\nTLS_KEY=%q\n' \
+            "$PORT" "$LISTEN" "$SERVER_NAME" "$AUTH" "$AUTH_USER" "$AUTH_LISTEN" "$SESSION_DAYS" "$INTERVAL" "$TLS" "$TLS_CERT" "$TLS_KEY"
         printf 'ALLOW_SAVED=%q\n' "${ALLOW[*]}"
     } >"$tmp"
     chmod 600 "$tmp"; mv "$tmp" "$SETTINGS"
@@ -234,15 +237,18 @@ render_dashboard() {
         local n; n=$(basename "$f" .env)
         list+=("$n" "$(sed -n "s/^TITLE=//p" "$f" | sed "s/^['\"]//; s/['\"]\$//")")
     done
-    python3 - "$SRC_DIR/unifi-dashboard.html" "$WEB_DIR/index.html.tmp" "$AUTH" "${list[@]}" <<'PY'
+    python3 - "$SRC_DIR/unifi-dashboard.html" "$WEB_DIR/index.html.tmp" "$AUTH" "$INTERVAL" "${list[@]}" <<'PY'
 import json, re, sys
-src, dst, auth, *pairs = sys.argv[1:]
+src, dst, auth, interval, *pairs = sys.argv[1:]
 html = open(src, encoding="utf-8").read()
 items = [{"name": pairs[i + 1] or pairs[i], "url": f"data/{pairs[i]}.json"} for i in range(0, len(pairs), 2)]
 body = "\n".join(f"  {{name: {json.dumps(x['name'], ensure_ascii=False)}, url: {json.dumps(x['url'])}}}," for x in items)
 new, n = re.subn(r"const SOURCES = \[.*?\];", "const SOURCES = [\n" + body + "\n];", html, count=1, flags=re.S)
 if n != 1:
     sys.exit("fant ikke SOURCES i unifi-dashboard.html")
+new, n = re.subn(r"const STALE_S\s*= \d+;", f"const STALE_S   = {max(180, int(interval) * 180)};", new, count=1)
+if n != 1:
+    sys.exit("fant ikke STALE_S i unifi-dashboard.html")
 if auth == "yes":
     new = new.replace('<span id="upd"></span></footer>', '<span id="upd"></span> · <a href="/logout" style="color:inherit">Logg ut</a></footer>', 1)
 open(dst, "w", encoding="utf-8").write(new)
@@ -309,10 +315,10 @@ EOF
     cat >"$TIMER.tmp" <<EOF
 # $MARKER
 [Unit]
-Description=UniFi enhetsstatus hvert minutt (%i)
+Description=UniFi enhetsstatus, hver $INTERVAL. minutt (%i)
 
 [Timer]
-OnCalendar=*-*-* *:*:00
+OnCalendar=*:0/$INTERVAL
 AccuracySec=5s
 RandomizedDelaySec=10s
 
@@ -323,6 +329,48 @@ EOF
     mv "$SERVICE.tmp" "$SERVICE"; mv "$TIMER.tmp" "$TIMER"
     systemctl daemon-reload
     ok "$SERVICE og $TIMER"
+}
+
+# ---------- hvor ofte controllerne spørres ----------
+INTERVALS="1 2 3 5 10 15 30"     # går opp i en time, så avstanden alltid er lik
+valid_interval() { [[ $1 =~ ^[0-9]+$ && " $INTERVALS " == *" $1 "* ]]; }
+every() { if [[ $INTERVAL == 1 ]]; then echo "hvert minutt"; else echo "hvert $INTERVAL. minutt"; fi; }
+
+ask_interval() {
+    while :; do
+        ask "Minutter mellom hver henting fra controllerne ($INTERVALS)" "$INTERVAL"
+        valid_interval "$REPLY" && { INTERVAL=$REPLY; return 0; }
+        warn "velg en av: $INTERVALS"
+    done
+}
+
+# et eget tillegg fra "systemctl edit unifimon@.timer" ville overstyrt valget her
+check_timer_override() {
+    [[ -d $TIMER.d ]] && grep -qs '^OnCalendar=' "$TIMER.d"/*.conf || return 0
+    warn "$TIMER.d har et eget intervall som overstyrer $(every)"
+    if confirm "Fjerne det, så valget her gjelder?" j; then rm -rf "$TIMER.d"; systemctl daemon-reload; ok "fjernet"; fi
+}
+
+restart_timers() {   # nytt intervall gjelder først når timerne startes på nytt
+    local f n
+    for f in "$CTRL_DIR"/*.env; do
+        [[ -e $f ]] || continue
+        n=$(basename "$f" .env)
+        systemctl enable "unifimon@$n.timer" >/dev/null 2>&1
+        systemctl restart "unifimon@$n.timer"
+    done
+}
+
+cmd_interval() {
+    [[ -f $TIMER ]] || die "kjør install først"
+    if [[ -n ${1-} ]]; then
+        valid_interval "$1" || die "ugyldig intervall: $1 (velg en av: $INTERVALS)"
+        INTERVAL=$1
+    else
+        step "Intervall"; info "nå: $(every)"; ask_interval
+    fi
+    save_settings; write_units; check_timer_override; restart_timers; render_dashboard
+    ok "controllerne spørres nå $(every)"
 }
 
 # ---------- nginx ----------
@@ -701,7 +749,7 @@ web_logout_all() {
 }
 
 list_controllers() {
-    step "Controllere"
+    step "Controllere (spørres $(every))"
     local f any=no
     for f in "$CTRL_DIR"/*.env; do
         [[ -e $f ]] || continue; any=yes
@@ -732,6 +780,8 @@ ask_web_settings() {
     done
     [[ $PORT =~ ^[0-9]+$ ]] && (( PORT > 0 && PORT < 65536 )) || die "ugyldig port: $PORT"
     [[ $PORT == 80 && $TLS != none ]] && die "TLS på port 80 virker ikke i nettleseren - bruk --port 443"
+    valid_interval "$INTERVAL" || die "ugyldig intervall: $INTERVAL (velg en av: $INTERVALS)"
+    if [[ ! -f $SETTINGS && $INTERVAL_SET == no ]]; then ask_interval; fi
     if [[ $TLS == none && ! -f $SETTINGS ]]; then
         if [[ $PORT == 80 ]]; then
             warn "port 80 = HTTP uten kryptering. For HTTPS: --port 443 --self-signed (eller --tls-cert/--tls-key)"
@@ -739,7 +789,7 @@ ask_web_settings() {
             confirm "Lage selvsignert sertifikat (HTTPS)?" j && TLS=self-signed
         fi
     fi
-    ok "port $PORT, nett: ${ALLOW[*]}, innlogging: $AUTH, TLS: $TLS"
+    ok "port $PORT, nett: ${ALLOW[*]}, innlogging: $AUTH, TLS: $TLS, henter $(every)"
 }
 
 show_plan() {
@@ -748,7 +798,7 @@ show_plan() {
   Bruker:        $APP_USER (system, uten skall)
   Script:        $SCRIPT (root)
   Passord:       $CTRL_DIR/<navn>.pw (root 600, til tjenesten via LoadCredential)
-  Kjøring:       systemd unifimon@<navn>.timer hvert minutt, med sandkasse
+  Kjøring:       systemd unifimon@<navn>.timer, $(every), med sandkasse
   Data:          $DATA_DIR/<navn>.json
   Samleside:     $WEB_DIR/index.html via nginx ($NGINX_SITE)
                  port $PORT, nett: ${ALLOW[*]}, innlogging: $AUTH, TLS: $TLS
@@ -757,7 +807,6 @@ EOF
 }
 
 cmd_install() {
-    load_settings
     preflight
     ask_web_settings
     show_plan
@@ -772,7 +821,7 @@ cmd_install() {
     if ! ls "$CTRL_DIR"/*.env >/dev/null 2>&1; then
         while :; do add_controller; confirm "Legge til en controller til?" n || break; done
     else
-        local f; for f in "$CTRL_DIR"/*.env; do systemctl enable --now "unifimon@$(basename "$f" .env).timer" >/dev/null; done
+        check_timer_override; restart_timers
         ok "eksisterende controllere beholdt"
     fi
     list_controllers
@@ -780,8 +829,8 @@ cmd_install() {
 }
 
 cmd_update() {
-    load_settings; preflight
-    create_user_dirs; write_units; deploy_files; write_nginx
+    preflight
+    create_user_dirs; write_units; check_timer_override; deploy_files; write_nginx; restart_timers
     ok "oppdatert"; list_controllers
     if [[ -n ${GENERATED_PW-} ]]; then
         echo; echo "  Innlogging på siden er nå et skjema. Ny bruker: $AUTH_USER / $GENERATED_PW"
@@ -824,14 +873,16 @@ finish() {
 }
 
 # ---------- argumenter ----------
-CMD=install PURGE=""
+load_settings      # lagrede verdier først, så valg på kommandolinjen går foran
+CMD=install PURGE="" INTERVAL_SET=no ALLOW_SET=no
 args=()
 while (( $# )); do
     case $1 in
-        install|add|remove|list|update|uninstall|passwd|web-passwd|web-users|web-del|web-logout-all) CMD=$1 ;;
+        install|add|remove|list|update|uninstall|interval|passwd|web-passwd|web-users|web-del|web-logout-all) CMD=$1 ;;
         --port) PORT=${2:?}; shift ;;
         --listen) LISTEN=${2:?}; shift ;;
-        --allow) ALLOW+=("${2:?}"); shift ;;
+        --allow) [[ $ALLOW_SET == yes ]] || ALLOW=(); ALLOW_SET=yes; ALLOW+=("${2:?}"); shift ;;
+        --interval) INTERVAL=${2:?}; INTERVAL_SET=yes; shift ;;
         --server-name) SERVER_NAME=${2:?}; shift ;;
         --tls-cert) TLS=custom TLS_CERT=${2:?}; shift ;;
         --tls-key) TLS_KEY=${2:?}; shift ;;
@@ -849,12 +900,13 @@ done
 
 case $CMD in
     install)   cmd_install ;;
+    interval)  [[ $EUID -eq 0 ]] || die "kjør med sudo/root"; cmd_interval "${args[0]-}" ;;
     passwd)    [[ $EUID -eq 0 ]] || die "kjør med sudo/root"; controller_passwd "${args[0]-}" ;;
-    web-passwd) [[ $EUID -eq 0 ]] || die "kjør med sudo/root"; load_settings; web_passwd "${args[0]-}" ;;
+    web-passwd) [[ $EUID -eq 0 ]] || die "kjør med sudo/root"; web_passwd "${args[0]-}" ;;
     web-users) [[ $EUID -eq 0 ]] || die "kjør med sudo/root"; web_users ;;
     web-del)   [[ $EUID -eq 0 ]] || die "kjør med sudo/root"; web_del "${args[0]-}" ;;
     web-logout-all) [[ $EUID -eq 0 ]] || die "kjør med sudo/root"; web_logout_all ;;
-    add)       [[ $EUID -eq 0 ]] || die "kjør med sudo/root"; load_settings
+    add)       [[ $EUID -eq 0 ]] || die "kjør med sudo/root"
                [[ -f $SERVICE ]] || die "kjør install først"; add_controller; list_controllers ;;
     remove)    [[ $EUID -eq 0 ]] || die "kjør med sudo/root"; remove_controller "${args[0]-}" ;;
     list)      list_controllers ;;
