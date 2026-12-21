@@ -13,7 +13,7 @@
 #     ProtectSystem=strict, NoNewPrivileges, ingen capabilities, kun skrivetilgang
 #     til datamappen og state-mappen.
 #   * nginx: eget nettsted, IP-begrensning, innlogging med skjema på siden (unifimon-auth:
-#     scrypt-hashede passord, signert økt-cookie, sperre etter 5 feil), 
+#     scrypt-hashede passord, signert økt-cookie, sperre etter 5 feil),
 #     sikkerhetsheadere (CSP m.m.), kun GET/HEAD, og bare index.html + data/*.json
 #     serveres. Valgfritt TLS. Andre nettsteder på serveren røres ikke.
 #
@@ -25,7 +25,7 @@
 #    sudo ./install.sh update          # rull ut ny versjon av script og samleside
 #    sudo ./install.sh interval [MIN]  # hvor ofte controllerne spørres (uten tall: vis og spør)
 #    sudo ./install.sh passwd NAVN      # nytt passord for en controller (testes før lagring)
-#    sudo ./install.sh web-passwd [BRUKER]  # nytt/ny passord/bruker for innlogging på siden
+#    sudo ./install.sh web-passwd [BRUKER]  # nytt passord eller ny bruker på siden
 #    sudo ./install.sh web-users | web-del BRUKER | web-logout-all
 #    sudo ./install.sh uninstall [--purge]
 #
@@ -38,6 +38,7 @@
 #    --tls-cert FIL --tls-key FIL   HTTPS med eget sertifikat
 #    --self-signed       lag et selvsignert sertifikat (HTTPS internt)
 #    --no-auth           ingen innlogging (bare IP-begrensning) - ikke anbefalt
+#    --auth              slå innlogging på igjen etter --no-auth
 #    --interval MIN      minutter mellom hver henting: 1 2 3 5 10 15 30 (standard 1)
 #    --check             vis plan og kontroller, endre ingenting
 #    -y                  ikke spør om bekreftelse
@@ -707,7 +708,7 @@ controller_passwd() {
     done
     unset pw
     mv "$tmp" "$CTRL_DIR/$name.pw"; chown root:root "$CTRL_DIR/$name.pw"; chmod 600 "$CTRL_DIR/$name.pw"
-    ok "lagret - brukes fra neste kjøring (innen ett minutt)"
+    ok "lagret - brukes fra neste kjøring (spørres $(every))"
 }
 
 web_passwd() {
@@ -888,10 +889,11 @@ while (( $# )); do
         --tls-key) TLS_KEY=${2:?}; shift ;;
         --self-signed) TLS=self-signed ;;
         --no-auth) AUTH=no ;;
+        --auth) AUTH=yes ;;
         --check) CHECK_ONLY=yes ;;
         --purge) PURGE=yes ;;
         -y|--yes) ASSUME_YES=yes ;;
-        -h|--help) sed -n '2,/^# ====.*$/{/^# =/d;s/^# \{0,1\}//;p}' "$0" | sed -n '1,40p'; exit 0 ;;
+        -h|--help) awk '/^# =====/{if(++n==3) exit; next} n==2{sub(/^# ?/,""); print}' "${BASH_SOURCE[0]}"; exit 0 ;;
         -*) die "ukjent valg: $1 (se --help)" ;;
         *) args+=("$1") ;;
     esac

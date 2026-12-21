@@ -12,6 +12,8 @@ Overvåker UniFi-switcher og -aksesspunkter på alle siter på én eller flere U
 
 Scriptet bruker bare Python-standardbiblioteket (3.8 eller nyere) og ingen ekstra pakker.
 
+**Drift, endringer og feilsøking:** se [docs/drift-og-feilsoking.md](docs/drift-og-feilsoking.md).
+
 ## Filer
 
 | Fil | Innhold |
@@ -21,6 +23,7 @@ Scriptet bruker bare Python-standardbiblioteket (3.8 eller nyere) og ingen ekstr
 | `examples/cron.d-unifimon` | Cron-oppsett for tre controllere |
 | `examples/nginx-unifi.conf` | nginx-oppsett for samlesiden |
 | `install.sh` | Installerer samlesiden på en ny server (systemd, nginx, sikkerhet) |
+| `docs/drift-og-feilsoking.md` | Legge til og endre controllere, justere intervall, passord, feilsøking |
 | `unifimon_auth.py` | Innlogging med skjema for samlesiden (brukes av `install.sh`) |
 
 ## Status og varsling
@@ -35,7 +38,7 @@ Scriptet bruker bare Python-standardbiblioteket (3.8 eller nyere) og ingen ekstr
 
 Opsview varsler bare når status endrer seg. Fordi kjente feil går ned til WARNING, gir en ny feil på en annen site alltid CRITICAL og nytt varsel.
 
-Hvor lenge en enhet har vært nede, er det lengste av tiden siden `last_seen` fra controlleren og tiden scriptet selv har sett den nede. Scriptet lagrer det i `/var/tmp`, i én fil per controller og Linux-bruker.
+Hvor lenge en enhet har vært nede, er det lengste av tiden siden `last_seen` fra controlleren og tiden scriptet selv har sett den nede. Scriptet lagrer det i `/var/tmp` (`/var/lib/unifimon` med `install.sh`), i én fil per controller og Linux-bruker.
 
 Output følger Nagios-formatet: statuslinje, detaljlinjer, og perfdata sist på en egen linje etter `|`, med hver metrikk som `navn=verdi;warn;crit;min;max`.
 
@@ -134,7 +137,7 @@ sudo cp examples/cron.d-unifimon /etc/cron.d/unifimon && sudo chmod 644 /etc/cro
 
 Bytt ut `<ctrl1>` til `<ctrl3>` i cron-filen.
 
-Samlesiden må serveres via en webserver, for `fetch()` virker ikke fra `file://`. Siden henter data hvert 30. sekund, og en controller som ikke har oppdatert på 3 min vises som utdatert. Visningsnavn og filnavn endrer du i `SOURCES` i `index.html`, eller i URL-en med `?src=…&names=…&title=…`.
+Samlesiden må serveres via en webserver, for `fetch()` virker ikke fra `file://`. Siden henter data hvert 30. sekund, og en controller som ikke har oppdatert på 3 min vises som utdatert (med `install.sh`: tre ganger intervallet, minst 3 min). Visningsnavn og filnavn endrer du i `SOURCES` i `index.html`, eller i URL-en med `?src=…&names=…&title=…`.
 
 Siden viser enhetsnavn og interne IP-er, så hold den bak IP-begrensning eller innlogging.
 
