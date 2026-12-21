@@ -28,7 +28,8 @@
 #    --port N            port for samlesiden (standard 8080)
 #    --listen IP         IP nginx lytter på (standard alle)
 #    --allow CIDR        nett som får åpne siden (kan gjentas). Standard: private nett
-#    --server-name NAVN  vertsnavn i nginx (standard _)
+#    --server-name NAVN  vertsnavn i nginx (standard _). Kreves for å dele port 80/443
+#                        med andre nettsteder, f.eks. --port 80 --server-name unifi.firma.no
 #    --tls-cert FIL --tls-key FIL   HTTPS med eget sertifikat
 #    --self-signed       lag et selvsignert sertifikat (HTTPS internt)
 #    --no-auth           ingen innlogging (bare IP-begrensning) - ikke anbefalt
@@ -135,9 +136,7 @@ preflight() {
     else
         info "nginx mangler og installeres (apt --no-upgrade)"
     fi
-    if [[ ! -f $NGINX_SITE ]] && command -v ss >/dev/null && ss -ltnH "sport = :$PORT" | grep -q .; then
-        die "port $PORT er i bruk. Velg en annen med --port"
-    fi
+    check_port
     if [[ -f $NGINX_SITE ]] && ! grep -q "$MARKER" "$NGINX_SITE"; then
         die "$NGINX_SITE finnes og er ikke laget av dette scriptet"
     fi
@@ -147,6 +146,28 @@ preflight() {
     if id -nG www-data 2>/dev/null | grep -qw "$APP_USER"; then
         warn "www-data er medlem av gruppen $APP_USER - bør fjernes"
     fi
+}
+
+# Porten kan deles med andre nginx-nettsteder (f.eks. 80/443) når siden får eget vertsnavn.
+check_port() {
+    command -v ss >/dev/null || return 0
+    local users; users=$(ss -ltnpH "sport = :$PORT" 2>/dev/null || true)
+    [[ -n $users ]] || { ok "port $PORT er ledig"; return 0; }
+    if ! grep -q '"nginx"' <<<"$users"; then
+        die "port $PORT brukes av et annet program enn nginx: $(grep -o 'users:(("[^"]*"' <<<"$users" | head -1 | cut -d'"' -f2)"
+    fi
+    if [[ $SERVER_NAME == _ ]]; then
+        [[ -f $NGINX_SITE ]] && { ok "port $PORT brukes av dette oppsettet"; return 0; }
+        die "port $PORT brukes allerede av nginx. Del porten med eget vertsnavn: --server-name unifi.firma.no (eller velg en annen --port)"
+    fi
+    # samme vertsnavn på samme port i et annet nettsted = konflikt
+    local f hit=""
+    for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do
+        [[ -e $f && $(readlink -f "$f") != "$NGINX_SITE" ]] || continue
+        if grep -Eq "^[[:space:]]*server_name[^;]*[[:space:]]$SERVER_NAME([[:space:];]|$)" "$f"; then hit+=" $f"; fi
+    done
+    [[ -z $hit ]] || die "vertsnavnet $SERVER_NAME brukes allerede av:$hit - fjern eller deaktiver det nettstedet først"
+    ok "port $PORT deles med andre nginx-nettsteder (vertsnavn $SERVER_NAME)"
 }
 
 # =============================================================================
@@ -521,8 +542,13 @@ ask_web_settings() {
         [[ $a =~ ^[0-9a-fA-F.:]+(/[0-9]{1,3})?$ ]] || die "ugyldig nett: $a"
     done
     [[ $PORT =~ ^[0-9]+$ ]] && (( PORT > 0 && PORT < 65536 )) || die "ugyldig port: $PORT"
+    [[ $PORT == 80 && $TLS != none ]] && die "TLS på port 80 virker ikke i nettleseren - bruk --port 443"
     if [[ $TLS == none && ! -f $SETTINGS ]]; then
-        confirm "Lage selvsignert sertifikat (HTTPS)?" j && TLS=self-signed
+        if [[ $PORT == 80 ]]; then
+            warn "port 80 = HTTP uten kryptering. For HTTPS: --port 443 --self-signed (eller --tls-cert/--tls-key)"
+        else
+            confirm "Lage selvsignert sertifikat (HTTPS)?" j && TLS=self-signed
+        fi
     fi
     ok "port $PORT, nett: ${ALLOW[*]}, innlogging: $AUTH, TLS: $TLS"
 }

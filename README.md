@@ -88,6 +88,7 @@ Test på collectoren som `opsview`-brukeren:
 git clone https://github.com/ebakke84/unifi-monitoring && cd unifi-monitoring
 sudo ./install.sh --check                       # bare kontroller og plan
 sudo ./install.sh --self-signed --allow 10.20.0.0/16   # installer
+sudo ./install.sh --port 80 --server-name unifi.firma.no --allow 10.20.0.0/16   # på port 80 med eget vertsnavn, sammen med andre nettsteder
 sudo ./install.sh add                           # flere controllere
 sudo ./install.sh list                          # status per controller
 sudo ./install.sh update                        # etter git pull
