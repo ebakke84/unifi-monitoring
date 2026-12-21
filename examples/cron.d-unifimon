@@ -1,0 +1,8 @@
+# /etc/cron.d/unifimon - UniFi enhetsstatus -> /var/www/unifi (samleside)
+# Bytt ut <ctrl1>-<ctrl3>. Filen skal hete "unifimon" (uten punktum), eies av root, chmod 644.
+# Hver jobb MÅ stå på én linje.
+SHELL=/bin/sh
+PATH=/usr/local/bin:/usr/bin:/bin
+* * * * * unifimon flock -n /tmp/unifi-ctrl1.lock /opt/unifimon/check_unifi_devices.py -H <ctrl1>:11443 -u svc-monitoring -P /opt/unifimon/ctrl1.pw -s all --fresh 30 --ignore '^(STAGED|SPARE|DECOM|RMA)-' --insecure --json /var/www/unifi/unifi-ctrl1.json >/dev/null 2>>/var/tmp/unifimon.log
+* * * * * unifimon flock -n /tmp/unifi-ctrl2.lock /opt/unifimon/check_unifi_devices.py -H <ctrl2>:11443 -u svc-monitoring -P /opt/unifimon/ctrl2.pw -s all --fresh 30 --ignore '^(STAGED|SPARE|DECOM|RMA)-' --insecure --json /var/www/unifi/unifi-ctrl2.json >/dev/null 2>>/var/tmp/unifimon.log
+* * * * * unifimon flock -n /tmp/unifi-ctrl3.lock /opt/unifimon/check_unifi_devices.py -H <ctrl3>:11443 -u svc-monitoring -P /opt/unifimon/ctrl3.pw -s all --fresh 30 --ignore '^(STAGED|SPARE|DECOM|RMA)-' --insecure --json /var/www/unifi/unifi-ctrl3.json >/dev/null 2>>/var/tmp/unifimon.log

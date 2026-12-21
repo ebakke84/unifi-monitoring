@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UniFi enhetsstatus</title>
+<!--
+  Samleside for check_unifi_devices.py --json (alle controllere på én side).
+  Legg filen i samme webmappe som JSON-filene og rediger SOURCES under,
+  eller overstyr i URL: unifi-dashboard.html?src=ctrl1.json,ctrl2.json&names=Ctrl%201,Ctrl%202&title=NOC
+  Må serveres via webserver (nginx/apache) - fetch() virker ikke fra file://.
+-->
+<style>
+:root{
+  --bg:#0b0c0e;--panel:#141518;--card:#1b1c20;--card2:#212227;--line:#2a2c32;
+  --fg:#eceef1;--mut:#8d929b;--dim:#5d6169;--blue:#006fff;
+  --ok:#2fbf71;--okb:rgba(47,191,113,.13);
+  --warn:#f5a524;--warnb:rgba(245,165,36,.13);
+  --crit:#f04438;--critb:rgba(240,68,56,.15);
+  --unk:#8d929b;--unkb:rgba(141,146,155,.15);
+  font-size:clamp(14px,.85vw,32px);
+}
+*{box-sizing:border-box}
+html,body{overflow-x:hidden}
+body{margin:0;font:1rem/1.45 Inter,"SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  background:var(--bg);color:var(--fg);-webkit-font-smoothing:antialiased}
+main{padding:1.4rem 1.6rem}
+.num{font-variant-numeric:tabular-nums}
+
+.top{display:flex;align-items:center;gap:.9rem;margin-bottom:1.1rem}
+.mark{width:2.6rem;height:2.6rem;border-radius:.65rem;background:var(--blue);display:grid;place-items:center;flex:none}
+.mark svg{width:1.5rem;height:1.5rem}
+h1{font-size:1.45rem;margin:0 0 .1rem;font-weight:600}
+.sub{color:var(--mut);font-size:.9rem}
+.sub i{display:inline-block;width:.55rem;height:.55rem;border-radius:50%;margin:0 .3rem 0 .7rem;vertical-align:.05rem}
+.clock{margin-left:auto;text-align:right}
+.clock b{display:block;font-size:2rem;font-weight:500;line-height:1}
+.clock span{color:var(--mut);font-size:.85rem}
+
+.banner{border-radius:.7rem;padding:1rem 1.2rem;margin-bottom:1.1rem;font-weight:600;font-size:1.1rem}
+#stale{display:none}
+.tiles{display:grid;grid-template-columns:repeat(6,1fr);gap:.7rem;margin-bottom:1.3rem}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:.7rem;padding:.8rem 1rem}
+.tile b{display:block;font-size:1.9rem;font-weight:600;line-height:1.15}
+.tile span{color:var(--mut);font-size:.85rem}
+.tile.crit b{color:var(--crit)}.tile.warn b{color:var(--warn)}.tile.ok b{color:var(--ok)}
+
+.sites{columns:30rem;column-gap:.8rem}
+.site{background:var(--card);border:1px solid var(--line);border-radius:.7rem;overflow:hidden;break-inside:avoid;margin-bottom:.8rem}
+.site.CRITICAL{border-color:rgba(240,68,56,.55)}
+.site h2{font-size:1.05rem;margin:0;padding:.65rem .9rem;display:flex;gap:.6rem;align-items:center;border-bottom:1px solid var(--line);min-width:0}
+.site h2 .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.site h2 .ctl{color:var(--mut);font-weight:400;font-size:.8rem;white-space:nowrap}
+.site h2 .cnt{margin-left:auto;color:var(--mut);font-weight:400;white-space:nowrap;padding-left:.4rem}
+.row{display:grid;grid-template-columns:4.9rem minmax(0,1fr) 7.6rem 5.6rem;gap:.7rem;align-items:center;padding:.42rem .9rem;border-top:1px solid var(--line);font-size:.95rem}
+.row:first-of-type{border-top:0}
+.row .n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .n small{display:block;color:var(--mut);font-size:.78rem;overflow:hidden;text-overflow:ellipsis}
+.row .ip{color:var(--mut);font-size:.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .d{text-align:right;font-weight:600;white-space:nowrap}
+.row .d.tr{color:var(--blue);font-size:.66rem;font-weight:700;letter-spacing:.02em;overflow:hidden;text-overflow:ellipsis}
+.row .b{justify-self:start}
+.b{display:inline-block;white-space:nowrap;border-radius:999px;padding:.08rem .6rem;font-size:.75rem;font-weight:700;letter-spacing:.02em}
+.CRITICAL,.NEW{color:var(--crit);background:var(--critb)}
+.WARNING,.KNOWN,.WARN{color:var(--warn);background:var(--warnb)}
+.OK{color:var(--ok);background:var(--okb)}
+.UNKNOWN{color:var(--unk);background:var(--unkb)}
+.site.CRITICAL,.site.WARNING,.site.UNKNOWN{color:var(--fg);background:var(--card)}
+.site.WARNING{border-color:rgba(245,165,36,.35)}
+
+details{background:var(--card);border:1px solid var(--line);border-radius:.7rem;padding:.7rem 1rem;margin-top:.8rem}
+summary{cursor:pointer;color:var(--mut)}
+.okl{columns:5 15rem;margin:.6rem 0 0;padding:0;list-style:none}.okl li{padding:.12rem 0;font-size:.9rem}
+footer{color:var(--dim);font-size:.8rem;margin-top:1.2rem}
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M2 9a15 15 0 0 1 20 0"/><path d="M5.5 12.5a10 10 0 0 1 13 0"/><path d="M9 16a5 5 0 0 1 6 0"/><circle cx="12" cy="19.5" r="1.2" fill="#fff" stroke="none"/></svg></div>
+    <div><h1 id="title">UniFi enhetsstatus</h1><div class="sub" id="sub">Laster …</div></div>
+    <div class="clock"><b class="num" id="clock">--:--</b><span id="date"></span></div>
+  </div>
+  <div id="stale" class="banner UNKNOWN"></div>
+  <div id="banner" class="banner UNKNOWN">Laster …</div>
+  <div class="tiles" id="tiles"></div>
+  <div class="sites" id="sites"></div>
+  <div id="oks"></div>
+  <footer>check_unifi_devices.py · oppdateres hvert 30. sekund · <span id="upd"></span></footer>
+</main>
+
+<script>
+// ---- konfigurasjon --------------------------------------------------------
+const SOURCES = [
+  {name: "Controller 1", url: "unifi-ctrl1.json"},
+  {name: "Controller 2", url: "unifi-ctrl2.json"},
+  {name: "Controller 3", url: "unifi-ctrl3.json"},
+];
+const REFRESH_S = 30;   // hvor ofte siden henter data
+const STALE_S   = 180;  // data eldre enn dette = controller UKJENT
+// ---------------------------------------------------------------------------
+
+const q = new URLSearchParams(location.search);
+let sources = SOURCES;
+if (q.get("src")) {
+  const names = (q.get("names") || "").split(",");
+  sources = q.get("src").split(",").map((u, i) => ({url: u.trim(), name: (names[i] || "").trim() || u.trim()}));
+}
+if (q.get("title")) document.getElementById("title").textContent = q.get("title");
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const rank = {CRITICAL: 0, UNKNOWN: 1, WARNING: 2, OK: 3};
+const ago = s => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} t`;
+
+function tick() {
+  const d = new Date();
+  $("clock").textContent = d.toLocaleTimeString("no-NO", {hour: "2-digit", minute: "2-digit"});
+  $("date").textContent = d.toLocaleDateString("no-NO", {weekday: "long", day: "numeric", month: "long"});
+}
+
+async function load(src) {
+  try {
+    const r = await fetch(src.url + "?t=" + Date.now(), {cache: "no-store"});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json();
+    const age = Date.now() / 1000 - j.generated;
+    return {...src, data: j, age, stale: age > STALE_S, err: null};
+  } catch (e) {
+    return {...src, data: null, age: null, stale: true, err: e.message};
+  }
+}
+
+function siteCard(s) {
+  const order = {NEW: 0, UNKNOWN: 0, KNOWN: 1, WARN: 2};
+  const devs = [...s.devices].sort((a, b) => order[a.cat] - order[b.cat] || (a.down_min ?? 0) - (b.down_min ?? 0));
+  const rows = devs.map(d => {
+    const tr = d.cat === "WARN" || (d.state && d.state !== "DISCONNECTED" && !d.down);
+    const right = d.cat === "UNKNOWN" ? `<span class="d tr">${esc(d.state)}</span>`
+      : tr ? `<span class="d tr">${esc(d.state)}</span>`
+      : `<span class="d num" title="${esc(d.state)}">${esc(d.down)}</span>`;
+    const lbl = {NEW: "NY", KNOWN: "KJENT", WARN: "VENTER", UNKNOWN: "UKJENT"}[d.cat] || d.cat;
+    return `<div class="row"><span class="b ${d.cat}">${lbl}</span>
+      <span class="n" title="${esc(d.name)}">${esc(d.name)}<small>${esc(d.type)} ${esc(d.model)}</small></span>
+      <span class="ip num">${esc(d.ip)}</span>${right}</div>`;
+  }).join("");
+  return `<div class="site ${s.status}"><h2><span class="b ${s.status}">${s.status}</span><span class="nm" title="${esc(s.name)}">${esc(s.name)}</span>
+      <span class="ctl">${esc(s.ctrl)}</span><span class="cnt num">${s.online}/${s.total}</span></h2>${rows}</div>`;
+}
+
+async function refresh() {
+  const res = await Promise.all(sources.map(load));
+  const tot = {online: 0, new: 0, known: 0, transitional: 0, total: 0, sites_bad: 0, sites_total: 0};
+  const probs = [], oks = [];
+  let worst = "OK";
+  const bump = s => { if (rank[s] < rank[worst]) worst = s; };
+
+  $("sub").innerHTML = res.map(c => {
+    const ds = c.data && !c.err && !c.stale ? c.data.status : "UNKNOWN";
+    const col = {OK: "var(--ok)", WARNING: "var(--warn)", CRITICAL: "var(--crit)"}[ds] || "var(--unk)";
+    const t = c.err ? "ingen data" : c.stale ? `utdatert (${ago(c.age)})` : `oppdatert for ${ago(c.age)} siden`;
+    return `<i style="background:${col}"></i>${esc(c.name)} <span style="color:var(--dim)">· ${t}</span>`;
+  }).join("");
+
+  const staleList = [];
+  for (const c of res) {
+    if (!c.data || c.err || c.data.error) {
+      bump("UNKNOWN");
+      probs.push({name: c.name, ctrl: c.data ? c.data.host : c.url, status: "UNKNOWN", online: 0, total: 0,
+        devices: [{cat: "UNKNOWN", name: c.err ? `Ingen data (${c.err})` : (c.data.headline || "Feil mot controller"),
+                   type: "", model: "", ip: "", state: "Status ukjent", down: ""}]});
+      continue;
+    }
+    if (c.stale) { staleList.push(`${c.name} (${ago(c.age)})`); bump("UNKNOWN"); }
+    const d = c.data;
+    for (const k in tot) tot[k] += (d.stats && d.stats[k]) || 0;
+    bump(d.status || "UNKNOWN");
+    for (const s of d.sites || []) (s.status === "OK" ? oks : probs).push({...s, ctrl: c.name});
+  }
+  probs.sort((a, b) => rank[a.status] - rank[b.status] || a.name.localeCompare(b.name, "no"));
+  oks.sort((a, b) => a.name.localeCompare(b.name, "no"));
+
+  // banner (same wording as the Opsview check)
+  const newSites = probs.filter(s => s.devices.some(d => d.cat === "NEW")).length;
+  let text;
+  if (tot.new) text = `CRITICAL - ${tot.new} ny${tot.new === 1 ? "" : "e"} feil på ${newSites} site${newSites === 1 ? "" : "r"}` + (tot.known ? ` (+${tot.known} kjente)` : "");
+  else if (worst === "UNKNOWN") text = "UNKNOWN - en eller flere controllere mangler data";
+  else if (tot.known || tot.transitional) text = `WARNING - ingen nye feil, ${tot.known} kjente feil` + (tot.transitional ? `, ${tot.transitional} i overgang` : "");
+  else text = `OK - alle ${tot.total} enheter online på ${tot.sites_total} siter`;
+  const state = tot.new ? "CRITICAL" : worst;
+  $("banner").className = "banner " + state;
+  $("banner").textContent = text;
+  document.title = `${state} - ${$("title").textContent}`;
+
+  $("stale").style.display = staleList.length ? "block" : "none";
+  $("stale").textContent = staleList.length ? `Ikke oppdatert: ${staleList.join(", ")} - sjekken kjører ikke eller kan ikke skrive filen.` : "";
+
+  const t = (v, l, cls) => `<div class="tile ${v && v !== "0" ? cls : ""}"><b class="num">${v}</b><span>${l}</span></div>`;
+  $("tiles").innerHTML = t(tot.online, "Online", "ok") + t(tot.new, "Nye feil", "crit") + t(tot.known, "Kjente feil", "warn")
+    + t(tot.transitional, "Overgang", "warn") + t(tot.sites_bad, "Siter med feil", "warn") + t(tot.sites_total, "Siter totalt", "");
+
+  $("sites").innerHTML = probs.map(siteCard).join("");
+  $("oks").innerHTML = oks.length ? `<details><summary>${oks.length} site(r) OK - ${oks.reduce((n, s) => n + s.online, 0)} enheter online</summary>
+    <ul class="okl">${oks.map(s => `<li><span class="b OK">OK</span> ${esc(s.name)} <span style="color:var(--mut)">${s.online}/${s.total}</span></li>`).join("")}</ul></details>` : "";
+  $("upd").textContent = "sist hentet " + new Date().toLocaleTimeString("no-NO");
+  fit();
+}
+
+// Storskjerm: skaler ned skriften til alt får plass uten scrolling (min 60 %, deretter scroll)
+function fit() {
+  const root = document.documentElement;
+  root.style.fontSize = "";
+  const base = parseFloat(getComputedStyle(root).fontSize);
+  let f = 1;
+  while (document.body.scrollHeight > innerHeight + 2 && f > 0.6) {
+    f -= 0.04;
+    root.style.fontSize = (base * f) + "px";
+  }
+}
+addEventListener("resize", fit);
+
+tick(); setInterval(tick, 1000);
+refresh(); setInterval(refresh, REFRESH_S * 1000);
+</script>
+</body>
+</html>
